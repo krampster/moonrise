@@ -311,7 +311,6 @@ void updateNextMoonrise(bool force)
   if (g_now > g_moonriseTime + g_moonriseAfterUpdateBuffer || force)
   {
     Serial.println("Past today's moonrise. Fetching tomorrow's moonrise.");
-    g_todaysBeepCount = 0;
 
     struct tm tomorrowTm = g_moonriseTm;
     tomorrowTm.tm_mday += 1;
@@ -328,6 +327,7 @@ void updateNextMoonrise(bool force)
     }
     if (success)
     {
+      g_todaysBeepCount = 0;
       g_moonriseTime = mktime(&g_moonriseTm);
       g_pendingPhase = moonPhase;
       g_pendingPhaseTime = mktime(&tomorrowTm);
@@ -660,6 +660,14 @@ void fetchNextFullMoon()
   Serial.println("No upcoming full moon found in data.");
 }
 
+// The API reports problems (e.g. quota exceeded) as valid JSON with a "message"
+// field and no astronomy data. Treat those as errors so we back off for an hour
+// instead of retrying every loop.
+bool isAstronomyResponseValid(JsonDocument& doc)
+{
+  return doc["message"].isNull() && !doc["sunrise"].isNull();
+}
+
 // Populates g_moonriseTm and g_moonriseTime from ipgeolocation
 bool fetchTodaysAstronomyData()
 {
@@ -689,6 +697,14 @@ bool fetchTodaysAstronomyData()
     {
       Serial.println("Failed to parse JSON");
       g_apiError = "Error: fetchTodaysAstronomyData s";
+      return false;
+    }
+
+    if (!isAstronomyResponseValid(doc))
+    {
+      Serial.println("API returned an error response (quota exceeded?).");
+      g_apiError = "Error: API limit";
+      http.end();
       return false;
     }
 
@@ -779,7 +795,12 @@ bool fetchMoonriseForDate(const struct tm& dateTm, struct tm& moonriseTmOut, Moo
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, payload);
 
-    if (!error)
+    if (!error && !isAstronomyResponseValid(doc))
+    {
+      Serial.println("API returned an error response (quota exceeded?).");
+      g_apiError = "Error: API limit";
+    }
+    else if (!error)
     {
       const char* moonrise = doc["moonrise"] | "unknown";
       const char* moonriseStr = (moonrise[0] == '0') ? moonrise + 1 : moonrise;
